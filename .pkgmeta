@@ -12,6 +12,8 @@ ignore:
   - .github
   - AGENTS.md
   - README.md
+  - description.md
+  - docs
   - LICENSE
   - dist
   - feedback
