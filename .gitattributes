@@ -1,0 +1,3 @@
+*.lua -text whitespace=cr-at-eol
+*.toc -text whitespace=cr-at-eol
+*.tga binary

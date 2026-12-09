@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Azeroth Classifieds
+## Notes: Browse trade offers, service listings, and groups from chat.
+## Author: Prochilles
+## Version: 2.2.0
+## SavedVariables: AzerothClassifiedsDB
+## IconTexture: Interface\\AddOns\\AzerothClassifieds\\Media\\minimap.tga
+
+## X-Category: Group
+
+AzerothClassifieds.lua

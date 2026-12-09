@@ -1,0 +1,13 @@
+## 2.2.0
+
+- Added separate LF and LFW listing columns.
+- Scan player Say and Yell and recognize General chat.
+- Package a single AzerothClassifieds folder.
+
+## 2.1.0
+
+- Redesigned Trade, Group Finder, and options with light and dark themes.
+
+## 2.0.0
+
+- Rebranded as Azeroth Classifieds.

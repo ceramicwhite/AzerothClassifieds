@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Azeroth Classifieds Dev Server</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #0d1524;
+      color: #edf4fd;
+    }
+    body { max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+    h1 { margin: 0 0 1.25rem; }
+    h2 { font-size: 1.14rem; margin: 0 0 0.8rem; }
+    section { background: #142035; border: 1px solid #2d415c; border-radius: 0.6rem; padding: 1.15rem; margin-bottom: 1rem; }
+    ul { margin: 0; padding-left: 1.35rem; }
+    a { color: #7ddfff; overflow-wrap: anywhere; }
+    label { display: block; margin-bottom: 0.4rem; }
+    form + form { margin-top: 1.25rem; }
+    textarea { box-sizing: border-box; width: 100%; min-height: 7rem; resize: vertical; }
+    textarea, input, button { font: inherit; }
+    textarea { color: inherit; background: #0d1524; border: 1px solid #49617d; border-radius: 0.35rem; padding: 0.6rem; }
+    button { display: block; margin-top: 0.6rem; border: 0; border-radius: 0.35rem; padding: 0.55rem 0.9rem; color: #0d1524; background: #7ddfff; font-weight: 650; }
+    button:disabled { opacity: 0.6; }
+    p { margin: 0.5rem 0 0; color: #b0c1d7; font-size: 0.9rem; }
+    output { display: block; margin-top: 0.75rem; font-size: 0.95rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    output:empty { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Azeroth Classifieds Dev Server</h1>
+  <section aria-labelledby="downloads-heading">
+    <h2 id="downloads-heading">Downloads</h2>
+    <ul>@@DOWNLOADS@@</ul>
+  </section>
+  <section aria-labelledby="feedback-heading">
+    <h2 id="feedback-heading">Playtest feedback</h2>
+    <form id="message-form">
+      <label for="message">Message</label>
+      <textarea id="message" required maxlength="16000"></textarea>
+      <button>Send message</button>
+    </form>
+    <form id="file-form">
+      <label for="files">Files</label>
+      <input id="files" type="file" multiple required aria-describedby="file-limit">
+      <p id="file-limit">Up to 30 MiB per file.</p>
+      <button>Send files</button>
+    </form>
+    <output id="status" role="status"></output>
+  </section>
+  <script nonce="@@TOKEN@@">
+    const token = document.currentScript.nonce;
+    const messageForm = document.querySelector("#message-form");
+    const fileForm = document.querySelector("#file-form");
+    const message = document.querySelector("#message");
+    const files = document.querySelector("#files");
+    const feedbackStatus = document.querySelector("#status");
+    const buttons = document.querySelectorAll("form button");
+
+    async function send(path, body) {
+      const response = await fetch(path, {
+        method: "POST",
+        body,
+        headers: { "X-Azeroth-Classifieds-Token": token },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Submission failed.");
+    }
+
+    function setBusy(busy) {
+      for (const button of buttons) button.disabled = busy;
+    }
+
+    messageForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setBusy(true);
+      feedbackStatus.textContent = "Sending message…";
+      try {
+        await send("/feedback/message", message.value);
+        messageForm.reset();
+        feedbackStatus.textContent = "Message received.";
+      } catch (error) {
+        feedbackStatus.textContent = "Message failed. " + error.message;
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    fileForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setBusy(true);
+      const results = [];
+      try {
+        for (const file of Array.from(files.files)) {
+          if (file.size > 30 * 1024 * 1024) {
+            results.push(file.name + " exceeds the 30 MiB limit.");
+            continue;
+          }
+          feedbackStatus.textContent = "Uploading " + file.name + "…";
+          try {
+            await send("/feedback/file?name=" + encodeURIComponent(file.name), file);
+            results.push(file.name + " received.");
+          } catch (error) {
+            results.push(file.name + " failed. " + error.message);
+          }
+        }
+        fileForm.reset();
+        feedbackStatus.textContent = results.join("\n");
+      } finally {
+        setBusy(false);
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+/.omx/
+/feedback/
+/dist/
+.DS_Store
+__pycache__/
+*.pyc
+luac.out
+
+/AzerothClassifieds.bundle

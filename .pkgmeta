@@ -1,0 +1,21 @@
+package-as: AzerothClassifieds
+
+move-folders:
+  AzerothClassifieds/AzerothClassifieds: AzerothClassifieds
+
+manual-changelog:
+  filename: AzerothClassifieds/CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - .omx
+  - .github
+  - AGENTS.md
+  - README.md
+  - LICENSE
+  - dist
+  - feedback
+  - scripts
+  - dev_server.html
+  - dev_server.py
+  - Start ChatWatcher Dev Server.command
