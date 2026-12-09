@@ -2,7 +2,7 @@
 
 **Find buyers, sellers, services, and groups in WoW Forever.** Azeroth Classifieds turns chat posts into a searchable board. Pick a listing to read the full message, open a linked item, or whisper the player.
 
-<!-- ![Trade shows selling and buying posts side by side, with a selected item listing in the details pane.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/trade.png) -->
+![The Trade tab shows selling and buying posts side by side, with linked items in both columns.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/trade.png)
 
 ## Browse Trade, Group Finder, and LF & LFW
 
@@ -12,19 +12,15 @@
 
 Type an item name, player name, channel, or phrase in the search box to narrow the current view. The addon keeps collecting posts with its window closed. Listings expire after an hour, and a repeat post moves its listing back to the top.
 
-<!-- ![Group Finder shows recent group recruitment posts and the selected post's details.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/group-finder.png) -->
-
-<!-- ![The LF & LFW tab shows players requesting and offering services in separate columns.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/services.png) -->
+![The LF & LFW tab shows players requesting and offering services in separate columns.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/services.png)
 
 ## Get alerts and filter out unwanted posts
 
 Open **Options > Chat Rules** to add a **Notification** for something you want to find, such as `Black Lotus` or `Dire Maul`. A match plays a sound and shows a local chat alert, even when the window is closed.
 
-<!-- ![The Notifications tab shows saved keywords that trigger a sound and a local chat alert.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/notifications.png) -->
-
 Add an **Ignore** rule to hide matching posts from your classifieds and silence their alerts. Both kinds of rules match without regard to case. A plain keyword can match anywhere in a message. Use `*` for varying text in a full-message pattern such as `WTB port *` or `WTB summon *`. Rules are saved between sessions.
 
-<!-- ![The Ignore tab shows saved wildcard rules for port and summon requests.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/ignore-rules.png) -->
+![The Ignore tab shows a saved rule for WTB sum Kargath and an example of how to use a wildcard.](https://raw.githubusercontent.com/ceramicwhite/AzerothClassifieds/master/docs/screenshots/ignore-rules.png)
 
 ## Make the window yours
 
