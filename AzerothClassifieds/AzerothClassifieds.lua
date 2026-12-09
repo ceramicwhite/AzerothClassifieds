@@ -747,12 +747,13 @@ end
 -- ADD CLASSIFIED LISTING
 ------------------------------------------------------------
 
-local function AddClassifiedListing(message, player, listingType, channel, kind)
+local function AddClassifiedListing(message, player, listingType, channel, kind, isOwn)
     local expired = CleanupListings()
 
     local listing
     for index, existing in ipairs(classifiedListings) do
-        if existing.player == player and existing.listingType == listingType and existing.message == message then
+        if existing.player == player and existing.listingType == listingType
+            and existing.message == message and existing.isOwn == isOwn then
             listing = table.remove(classifiedListings, index)
             break
         end
@@ -764,6 +765,7 @@ local function AddClassifiedListing(message, player, listingType, channel, kind)
         category = kind == "TRADE" and GetTradeCategory(message) or nil,
         message = message,
         player = player,
+        isOwn = isOwn,
     }
     listing.channel = channel
     listing.timeText = GetRealmTimeText()
@@ -787,7 +789,8 @@ end
 local function AddLFGListing(
     message,
     player,
-    channel
+    channel,
+    isOwn
 )
     local expired = CleanupListings()
 
@@ -807,7 +810,8 @@ local function AddLFGListing(
             lfgListings[index]
 
         if existing.player == player
-        and existing.message == message then
+        and existing.message == message
+        and existing.isOwn == isOwn then
 
             existing.channel =
                 channel
@@ -873,6 +877,7 @@ local function AddLFGListing(
 
             player =
                 player,
+            isOwn = isOwn,
 
             channel =
                 channel,
@@ -1947,12 +1952,12 @@ local function CreateOpacityControl(panel)
     return control
 end
 
-local function RemoveIgnoredListings(rule)
+local function RemoveMatchingListings(matches)
     local changed
     for _, listings in ipairs({ classifiedListings, lfgListings }) do
         for index = #listings, 1, -1 do
             local listing = listings[index]
-            if MatchesChatRule(NormalizeChatText(listing.message):lower(), rule) then
+            if matches(listing) then
                 table.remove(listings, index)
                 changed = true
                 if listing == selectedListing then
@@ -2097,7 +2102,9 @@ local function CreateChatRules()
         rules[index] = rule
         settings.chatRules[kind][index] = rule.text
         if kind == "ignore" then
-            RemoveIgnoredListings(rule)
+            RemoveMatchingListings(function(listing)
+                return MatchesChatRule(NormalizeChatText(listing.message):lower(), rule)
+            end)
         end
         page = math.ceil(index / CHAT_RULE_PAGE_SIZE)
         local edited = selected ~= nil
@@ -2174,7 +2181,7 @@ end
 
 local function CreateOptions()
     local panel = CreateFrame("Frame", "AzerothClassifiedsOptions", UIParent)
-    panel:SetSize(338, 302)
+    panel:SetSize(338, 374)
     panel:SetFrameStrata("FULLSCREEN_DIALOG")
     panel:SetClampedToScreen(true)
     panel:EnableMouse(true)
@@ -2234,7 +2241,19 @@ local function CreateOptions()
         RefreshWindowFade()
     end)
 
-    HorizontalRule(panel, -262, 0)
+    HorizontalRule(panel, -262, 17)
+    local chatTitle = CreateLabel(panel, "Chat", "GameFontNormal")
+    chatTitle:SetPoint("TOPLEFT", 17, -276)
+    CreateOptionCheck(panel, "Hide your own messages", -295, settings.hideOwnMessages, function(enabled)
+        settings.hideOwnMessages = enabled
+        if enabled then
+            RemoveMatchingListings(function(listing)
+                return listing.isOwn
+            end)
+        end
+    end)
+
+    HorizontalRule(panel, -334, 0)
     local reset = CreateFlatButton(panel, "Reset Window", 112, 25)
     reset:SetPoint("BOTTOMLEFT", 17, 8)
     reset:SetScript("OnClick", function()
@@ -2286,6 +2305,7 @@ local function LoadSettings()
     settings.minimapAngle = IsFiniteNumber(settings.minimapAngle) and settings.minimapAngle % 360 or MINIMAP_ANGLE
     settings.showMinimap = settings.showMinimap ~= false
     settings.fadeWhileMoving = settings.fadeWhileMoving ~= false
+    settings.hideOwnMessages = settings.hideOwnMessages ~= false
     local opacity = IsFiniteNumber(settings.fadeOpacity) and settings.fadeOpacity or DEFAULT_FADE_OPACITY
     settings.fadeOpacity = math.min(1, math.max(MIN_FADE_OPACITY, opacity))
     local savedRules = type(settings.chatRules) == "table" and settings.chatRules or {}
@@ -2352,6 +2372,30 @@ local function GetChatSource(event, ...)
     end
 end
 
+local function IsOwnChatAuthor(author, authorGUID)
+    if not issecretvalue(authorGUID) and type(authorGUID) == "string" and authorGUID ~= "" then
+        local playerGUID = UnitGUID and UnitGUID("player")
+        if not issecretvalue(playerGUID) and type(playerGUID) == "string" and playerGUID ~= "" then
+            return authorGUID == playerGUID
+        end
+    end
+
+    local nameAPI = UnitFullName or UnitName
+    if not nameAPI then
+        return false
+    end
+    local name, realm = nameAPI("player")
+    if issecretvalue(name) or type(name) ~= "string" or name == "" then
+        return false
+    end
+    author, name = author:lower(), name:lower()
+    if author == name then
+        return true
+    end
+    return not issecretvalue(realm) and type(realm) == "string" and realm ~= ""
+        and author == name .. "-" .. realm:lower()
+end
+
 local function AlertChatMatch(message, player)
     print("|cfff3cc87" .. ADDON_TITLE .. "|r " .. player .. ": " .. message)
     local sound = SOUNDKIT and (SOUNDKIT.TELL_MESSAGE or SOUNDKIT.RAID_WARNING)
@@ -2377,6 +2421,11 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
         return
     end
 
+    local isOwn = IsOwnChatAuthor(player, select(12, ...))
+    if isOwn and settings.hideOwnMessages then
+        return
+    end
+
     if #chatRules.ignore > 0 or #chatRules.notify > 0 then
         local text = NormalizeChatText(message):lower()
         if MatchesAnyChatRule(text, chatRules.ignore) then
@@ -2394,11 +2443,11 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 
     local listingType = GetClassifiedType(message)
     if listingType == "LF" or listingType == "LFW" then
-        AddClassifiedListing(message, player, listingType, channel, "SERVICES")
+        AddClassifiedListing(message, player, listingType, channel, "SERVICES", isOwn)
     elseif listingType and tradeSources[channel] then
-        AddClassifiedListing(message, player, listingType, channel, "TRADE")
+        AddClassifiedListing(message, player, listingType, channel, "TRADE", isOwn)
     elseif channel == "LookingForGroup" or IsLFGPrefix(message) then
-        AddLFGListing(message, player, channel)
+        AddLFGListing(message, player, channel, isOwn)
     end
 end)
 

@@ -14,6 +14,9 @@ Rules match without regard to case. Plain keywords match anywhere in the
 message. Use `*` for any text in a full-message pattern such as `WTB port *` or
 `WTB summon *`.
 
+Your character's own messages are hidden from listings and notifications by
+default. Turn off **Hide your own messages** in **Options > Chat** to include them.
+
 See [Repository Guidelines](AGENTS.md) for local development. The addon and
 local playtest server are available under the [MIT License](LICENSE).
 

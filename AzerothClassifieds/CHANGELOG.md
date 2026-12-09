@@ -1,3 +1,7 @@
+## 2.3.2
+
+- Hide your character's own chat messages from listings and keyword alerts by default. You can change this under Options > Chat.
+
 ## 2.3.1
 
 - Redrew the gold notice and teal pin icon at higher resolution for the addon and the CurseForge listing.
