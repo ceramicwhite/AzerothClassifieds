@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      zip: ${{ steps.build.outputs.zip }}
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y lua5.4 zip unzip
@@ -27,7 +29,7 @@ jobs:
           path: ${{ steps.build.outputs.zip }}
           if-no-files-found: error
       - name: Publish GitHub release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           ZIP: ${{ steps.build.outputs.zip }}
@@ -35,3 +37,23 @@ jobs:
           flags=()
           case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" "$ZIP" --verify-tag --generate-notes "${flags[@]}"
+
+  curseforge:
+    name: Publish CurseForge release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: AzerothClassifieds
+          path: dist
+      - name: Upload ZIP to CurseForge
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          CURSEFORGE_PROJECT_ID: '1863671'
+          ZIP: ${{ needs.package.outputs.zip }}
+        run: bash scripts/upload-curseforge.sh "$ZIP" "$GITHUB_REF_NAME"
