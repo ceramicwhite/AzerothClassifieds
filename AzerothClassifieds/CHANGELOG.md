@@ -1,3 +1,7 @@
+## 2.3.1
+
+- Redrew the gold notice and teal pin icon at higher resolution for the addon and the CurseForge listing.
+
 ## 2.3.0
 
 - Added saved chat notification and ignore rules with case-insensitive keyword and `*` wildcard matching.
