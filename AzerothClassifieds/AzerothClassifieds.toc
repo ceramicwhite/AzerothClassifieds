@@ -2,7 +2,7 @@
 ## Title: Azeroth Classifieds
 ## Notes: Browse trade offers, service listings, and groups from chat.
 ## Author: Prochilles
-## Version: 2.2.0
+## Version: 2.3.0
 ## SavedVariables: AzerothClassifiedsDB
 ## IconTexture: Interface\\AddOns\\AzerothClassifieds\\Media\\minimap.tga
 

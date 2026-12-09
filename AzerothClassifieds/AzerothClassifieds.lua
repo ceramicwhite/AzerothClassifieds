@@ -56,8 +56,11 @@ local DEFAULT_FADE_OPACITY = 0.4
 local MIN_FADE_OPACITY = 0.1
 local FADE_POLL_INTERVAL = 0.1
 local FADE_RESPONSE = 8
+local CHAT_RULE_PAGE_SIZE = 5
+local CHAT_RULE_MAX_LENGTH = 120
 
 local settings
+local chatRules = { notify = {}, ignore = {} }
 
 
 ------------------------------------------------------------
@@ -377,36 +380,93 @@ end
 -- SEARCH TEXT
 ------------------------------------------------------------
 
-local function MakeSearchText(
-    message,
-    player,
-    channel
-)
-    local plain =
-        message or ""
+local function StripChatMarkup(message)
+    return (message:gsub("|H.-|h(.-)|h", "%1"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
 
-    plain = plain:gsub(
-        "|H.-|h(.-)|h",
-        "%1"
-    )
-
-    plain = plain:gsub(
-        "|c%x%x%x%x%x%x%x%x",
-        ""
-    )
-
-    plain = plain:gsub(
-        "|r",
-        ""
-    )
-
+local function MakeSearchText(message, player, channel)
     return string.lower(
-        plain
+        StripChatMarkup(message or "")
         .. " "
         .. (player or "")
         .. " "
         .. (channel or "")
     )
+end
+
+
+------------------------------------------------------------
+-- CHAT RULE MATCHING
+------------------------------------------------------------
+
+local function NormalizeChatText(text)
+    return Trim(StripChatMarkup(text):gsub("%s+", " "))
+end
+
+local function CompileChatRule(text)
+    if type(text) ~= "string" then
+        return
+    end
+    text = NormalizeChatText(text)
+    if not text:find("[^*%s]") then
+        return
+    end
+
+    local key = text:lower()
+    local rule = { text = text, key = key }
+    local prefix, rest = key:match("^([^*]*)%*(.*)$")
+    if prefix then
+        rule.prefix = prefix
+        rule.suffix = rest:match("([^*]*)$")
+        rule.barePrefix = key:match("^([^*]+) %*+$")
+        rule.parts = {}
+        for part in rest:sub(1, #rest - #rule.suffix):gmatch("[^*]+") do
+            table.insert(rule.parts, part)
+        end
+    end
+    return rule
+end
+
+local function MatchesChatRule(text, rule)
+    if not rule.prefix then
+        return text:find(rule.key, 1, true) ~= nil
+    end
+    if text == rule.barePrefix then
+        return true
+    end
+
+    -- Each wildcard can consume up to the next literal part. Leave room for the suffix.
+    local position = #rule.prefix + 1
+    local limit = #text - #rule.suffix
+    if position > limit + 1 or text:sub(1, position - 1) ~= rule.prefix
+        or text:sub(limit + 1) ~= rule.suffix then
+        return false
+    end
+    for _, part in ipairs(rule.parts) do
+        local _, last = text:find(part, position, true)
+        if not last or last > limit then
+            return false
+        end
+        position = last + 1
+    end
+    return true
+end
+
+local function MatchesAnyChatRule(text, rules)
+    for _, rule in ipairs(rules) do
+        if MatchesChatRule(text, rule) then
+            return true
+        end
+    end
+    return false
+end
+
+local function FindChatRule(rules, key)
+    for index, rule in ipairs(rules) do
+        if rule.key == key then
+            return index
+        end
+    end
 end
 
 
@@ -1887,6 +1947,231 @@ local function CreateOpacityControl(panel)
     return control
 end
 
+local function RemoveIgnoredListings(rule)
+    local changed
+    for _, listings in ipairs({ classifiedListings, lfgListings }) do
+        for index = #listings, 1, -1 do
+            local listing = listings[index]
+            if MatchesChatRule(NormalizeChatText(listing.message):lower(), rule) then
+                table.remove(listings, index)
+                changed = true
+                if listing == selectedListing then
+                    ClearListingDetails()
+                end
+            end
+        end
+    end
+    if changed then
+        ResetOffsets()
+        RenderAll()
+    end
+end
+
+local function CreateChatRules()
+    local panel = CreateFrame("Frame", "AzerothClassifiedsChatRules", UIParent)
+    panel:SetSize(452, 354)
+    panel:SetFrameStrata("FULLSCREEN_DIALOG")
+    panel:SetClampedToScreen(true)
+    panel:EnableMouse(true)
+    panel:Hide()
+    SkinPanel(panel, "window", "borderBright")
+
+    local title = CreateLabel(panel, "Chat Rules", "GameFontNormalLarge", "brand")
+    title:SetPoint("TOPLEFT", 17, -14)
+    local close = CreateFlatButton(panel, "X", 25, 25)
+    close._close = true
+    close:SetPoint("TOPRIGHT", -13, -11)
+    close:SetScript("OnClick", function() panel:Hide() end)
+    HorizontalRule(panel, -46, 0)
+
+    local notify = CreateFlatButton(panel, "Notifications", 106, 25)
+    notify:SetPoint("TOPLEFT", 17, -56)
+    local ignore = CreateFlatButton(panel, "Ignore", 78, 25)
+    ignore:SetPoint("LEFT", notify, "RIGHT", 5, 0)
+    local description = CreateLabel(panel, "", nil, "muted")
+    description:SetPoint("TOPLEFT", 17, -92)
+    local hint = CreateLabel(panel, "Use * for any text, for example WTB port *", nil, "dim")
+    hint:SetPoint("TOPLEFT", 17, -110)
+
+    local save = CreateFlatButton(panel, "Add", 63, 26)
+    save:SetPoint("TOPRIGHT", -17, -133)
+    local new = CreateFlatButton(panel, "New", 52, 26)
+    new:SetPoint("RIGHT", save, "LEFT", -5, 0)
+    local input = CreateFrame("EditBox", nil, panel)
+    input:SetHeight(26)
+    input:EnableMouse(true)
+    input:SetAutoFocus(false)
+    input:SetFontObject(GameFontHighlightSmall)
+    input:SetMaxLetters(CHAT_RULE_MAX_LENGTH)
+    input:SetTextInsets(8, 8, 0, 0)
+    SkinPanel(input, "field", "border")
+    SetFontColor(input, "text")
+    local placeholder = CreateLabel(input, "Enter a keyword or pattern", nil, "dim")
+    placeholder:SetPoint("LEFT", 8, 0)
+    local status = CreateLabel(panel, "", nil, "muted")
+    status:SetPoint("TOPLEFT", 17, -166)
+
+    local empty = CreateLabel(panel, "", nil, "dim")
+    empty:SetPoint("TOPLEFT", 17, -194)
+    local previous = CreateFlatButton(panel, "Previous", 65, 25)
+    previous:SetPoint("BOTTOMLEFT", 17, 9)
+    local nextPage = CreateFlatButton(panel, "Next", 55, 25)
+    nextPage:SetPoint("LEFT", previous, "RIGHT", 5, 0)
+    local range = CreateLabel(panel, "", nil, "dim")
+    range:SetPoint("LEFT", nextPage, "RIGHT", 8, 0)
+    local remove = CreateFlatButton(panel, "Remove", 68, 25)
+    remove:SetPoint("BOTTOMRIGHT", -17, 9)
+
+    local kind, page, selected = "notify", 1, nil
+    local rows = {}
+    local function Refresh()
+        local rules = chatRules[kind]
+        local pageCount = math.max(1, math.ceil(#rules / CHAT_RULE_PAGE_SIZE))
+        page = math.min(page, pageCount)
+        for offset, row in ipairs(rows) do
+            local index = (page - 1) * CHAT_RULE_PAGE_SIZE + offset
+            local rule = rules[index]
+            row.ruleIndex = rule and index
+            if rule then
+                row.label:SetText((rule.text:gsub("|", "||")))
+                SetButtonSelected(row, index == selected)
+            end
+            row:SetShown(rule ~= nil)
+        end
+
+        SetButtonSelected(notify, kind == "notify")
+        SetButtonSelected(ignore, kind == "ignore")
+        local notifications = kind == "notify"
+        description:SetText(notifications and "Matches play a sound and show a local chat alert."
+            or "Matches are skipped in listings and notifications.")
+        empty:SetText(notifications and "No notification rules yet." or "No ignore rules yet.")
+        empty:SetShown(#rules == 0)
+        save.label:SetText(selected and "Save" or "Add")
+        input:ClearAllPoints()
+        input:SetPoint("TOPLEFT", 17, -133)
+        input:SetPoint("RIGHT", selected and new or save, "LEFT", -5, 0)
+        new:SetShown(selected ~= nil)
+        remove:SetShown(selected ~= nil)
+        previous:SetShown(pageCount > 1)
+        nextPage:SetShown(pageCount > 1)
+        previous:SetEnabled(page > 1)
+        nextPage:SetEnabled(page < pageCount)
+        previous:SetAlpha(page > 1 and 1 or 0.5)
+        nextPage:SetAlpha(page < pageCount and 1 or 0.5)
+        range:SetText(pageCount > 1 and string.format("%d / %d", page, pageCount) or "")
+    end
+
+    local function SelectRule(index)
+        selected = index
+        input:ClearFocus()
+        input:SetText(index and chatRules[kind][index].text or "")
+        status:SetText("")
+        Refresh()
+    end
+
+    for offset = 1, CHAT_RULE_PAGE_SIZE do
+        local row = CreateFlatButton(panel, "", 418, 22)
+        row:SetPoint("TOPLEFT", 17, -186 - (offset - 1) * 25)
+        row.label:ClearAllPoints()
+        row.label:SetPoint("LEFT", 8, 0)
+        row.label:SetPoint("RIGHT", -8, 0)
+        row.label:SetJustifyH("LEFT")
+        row.label:SetWordWrap(false)
+        row:SetScript("OnClick", function(self) SelectRule(self.ruleIndex) end)
+        rows[offset] = row
+    end
+
+    local function SaveRule()
+        local rule = CompileChatRule(input:GetText())
+        if not rule then
+            status:SetText("Enter a keyword or a pattern containing text.")
+            return
+        end
+        local rules = chatRules[kind]
+        local duplicate = FindChatRule(rules, rule.key)
+        if duplicate and duplicate ~= selected then
+            status:SetText("That rule is already in this list.")
+            return
+        end
+        local index = selected or (#rules + 1)
+        rules[index] = rule
+        settings.chatRules[kind][index] = rule.text
+        if kind == "ignore" then
+            RemoveIgnoredListings(rule)
+        end
+        page = math.ceil(index / CHAT_RULE_PAGE_SIZE)
+        local edited = selected ~= nil
+        SelectRule(nil)
+        status:SetText(edited and "Rule updated." or "Rule added.")
+    end
+
+    local function ChangeTab(tab)
+        kind, page = tab, 1
+        SelectRule(nil)
+    end
+    notify:SetScript("OnClick", function() ChangeTab("notify") end)
+    ignore:SetScript("OnClick", function() ChangeTab("ignore") end)
+    new:SetScript("OnClick", function() SelectRule(nil) end)
+    save:SetScript("OnClick", SaveRule)
+    input:SetScript("OnEnterPressed", SaveRule)
+    input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    local function UpdateInput()
+        local focused = input:HasFocus()
+        placeholder:SetShown(not focused and input:GetText() == "")
+        SetTextureColor(input._borderBottom, focused and "accent" or "border")
+    end
+    input:SetScript("OnTextChanged", UpdateInput)
+    input:SetScript("OnEditFocusGained", UpdateInput)
+    input:SetScript("OnEditFocusLost", UpdateInput)
+    panel:SetScript("OnHide", function() SelectRule(nil) end)
+    previous:SetScript("OnClick", function()
+        page = math.max(1, page - 1)
+        SelectRule(nil)
+    end)
+    nextPage:SetScript("OnClick", function()
+        page = page + 1
+        SelectRule(nil)
+    end)
+    remove:SetScript("OnClick", function()
+        if selected then
+            table.remove(chatRules[kind], selected)
+            table.remove(settings.chatRules[kind], selected)
+            SelectRule(nil)
+            status:SetText("Rule removed.")
+        end
+    end)
+
+    SelectRule(nil)
+    UpdateInput()
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, panel:GetName())
+    end
+    return panel
+end
+
+local optionsPanel
+local chatRulesPanel
+
+local function ShowOptionsPanel(panel)
+    searchBox:ClearFocus()
+    panel:ClearAllPoints()
+    local anchor = mainFrame:IsShown() and mainFrame or UIParent
+    panel:SetPoint("CENTER", anchor, "CENTER", 0, 0)
+    panel:Show()
+end
+
+local function ToggleChatRules()
+    chatRulesPanel = chatRulesPanel or CreateChatRules()
+    if chatRulesPanel:IsShown() then
+        chatRulesPanel:Hide()
+        return
+    end
+    if optionsPanel then
+        optionsPanel:Hide()
+    end
+    ShowOptionsPanel(chatRulesPanel)
+end
+
 local function CreateOptions()
     local panel = CreateFrame("Frame", "AzerothClassifiedsOptions", UIParent)
     panel:SetSize(338, 302)
@@ -1957,14 +2242,15 @@ local function CreateOptions()
         CenterWindow()
         SaveWindowSize()
     end)
+    local rules = CreateFlatButton(panel, "Chat Rules", 100, 25)
+    rules:SetPoint("BOTTOMRIGHT", -17, 8)
+    rules:SetScript("OnClick", ToggleChatRules)
 
     if UISpecialFrames then
         table.insert(UISpecialFrames, panel:GetName())
     end
     return panel
 end
-
-local optionsPanel
 
 ToggleOptions = function()
     optionsPanel = optionsPanel or CreateOptions()
@@ -1973,11 +2259,10 @@ ToggleOptions = function()
         return
     end
 
-    searchBox:ClearFocus()
-    optionsPanel:ClearAllPoints()
-    local anchor = mainFrame:IsShown() and mainFrame or UIParent
-    optionsPanel:SetPoint("CENTER", anchor, "CENTER", 0, 0)
-    optionsPanel:Show()
+    if chatRulesPanel then
+        chatRulesPanel:Hide()
+    end
+    ShowOptionsPanel(optionsPanel)
 end
 
 
@@ -2003,6 +2288,21 @@ local function LoadSettings()
     settings.fadeWhileMoving = settings.fadeWhileMoving ~= false
     local opacity = IsFiniteNumber(settings.fadeOpacity) and settings.fadeOpacity or DEFAULT_FADE_OPACITY
     settings.fadeOpacity = math.min(1, math.max(MIN_FADE_OPACITY, opacity))
+    local savedRules = type(settings.chatRules) == "table" and settings.chatRules or {}
+    settings.chatRules = {}
+    for kind, rules in pairs(chatRules) do
+        local saved = {}
+        settings.chatRules[kind] = saved
+        if type(savedRules[kind]) == "table" then
+            for _, text in ipairs(savedRules[kind]) do
+                local rule = CompileChatRule(text)
+                if rule and not FindChatRule(rules, rule.key) then
+                    table.insert(rules, rule)
+                    table.insert(saved, rule.text)
+                end
+            end
+        end
+    end
     ApplyWindowSize(settings.width, settings.height)
     CreateMinimapButton()
 end
@@ -2017,6 +2317,13 @@ eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("CHAT_MSG_CHANNEL")
 eventFrame:RegisterEvent("CHAT_MSG_SAY")
 eventFrame:RegisterEvent("CHAT_MSG_YELL")
+for _, event in ipairs({
+    "CHAT_MSG_EMOTE", "CHAT_MSG_WHISPER", "CHAT_MSG_GUILD", "CHAT_MSG_OFFICER",
+    "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER",
+    "CHAT_MSG_RAID_WARNING", "CHAT_MSG_INSTANCE_CHAT", "CHAT_MSG_INSTANCE_CHAT_LEADER",
+}) do
+    eventFrame:RegisterEvent(event)
+end
 
 local publicChat = { CHAT_MSG_SAY = "Say", CHAT_MSG_YELL = "Yell" }
 local zoneChannels = { [1] = "General", [2] = "Trade" }
@@ -2034,7 +2341,7 @@ local function GetChatSource(event, ...)
     end
 
     local zoneChannelID = select(7, ...)
-    local zone = zoneChannels[zoneChannelID]
+    local zone = not issecretvalue(zoneChannelID) and zoneChannels[zoneChannelID]
     if zone then
         return zone
     end
@@ -2042,6 +2349,14 @@ local function GetChatSource(event, ...)
     local baseName = select(9, ...)
     if not issecretvalue(baseName) then
         return namedChannels[NormalizeChannelName(baseName)]
+    end
+end
+
+local function AlertChatMatch(message, player)
+    print("|cfff3cc87" .. ADDON_TITLE .. "|r " .. player .. ": " .. message)
+    local sound = SOUNDKIT and (SOUNDKIT.TELL_MESSAGE or SOUNDKIT.RAID_WARNING)
+    if sound and PlaySound then
+        PlaySound(sound, "Master")
     end
 end
 
@@ -2058,8 +2373,18 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
     if issecretvalue(message) or issecretvalue(player) then
         return
     end
-    if type(message) ~= "string" or type(player) ~= "string" then
+    if not settings or type(message) ~= "string" or type(player) ~= "string" then
         return
+    end
+
+    if #chatRules.ignore > 0 or #chatRules.notify > 0 then
+        local text = NormalizeChatText(message):lower()
+        if MatchesAnyChatRule(text, chatRules.ignore) then
+            return
+        end
+        if MatchesAnyChatRule(text, chatRules.notify) then
+            AlertChatMatch(message, player)
+        end
     end
 
     local channel = GetChatSource(event, ...)
@@ -2157,6 +2482,11 @@ SlashCmdList.AZEROTHCLASSIFIEDS =
 
         if command == "options" then
             ToggleOptions()
+            return
+        end
+
+        if command == "rules" then
+            ToggleChatRules()
             return
         end
 

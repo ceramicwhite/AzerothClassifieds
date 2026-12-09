@@ -1,3 +1,8 @@
+## 2.3.0
+
+- Added saved chat notification and ignore rules with case-insensitive keyword and `*` wildcard matching.
+- Matching notifications play a sound and show a local chat message. Ignore rules suppress matches in addon listings and notifications.
+
 ## 2.2.0
 
 - Added separate LF and LFW listing columns.

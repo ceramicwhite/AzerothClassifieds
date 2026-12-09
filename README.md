@@ -7,6 +7,13 @@ items, whispers, and light and dark themes.
 Copy the `AzerothClassifieds/` folder into `Interface/AddOns/` and restart WoW.
 Open the addon with `/azc` or the minimap icon.
 
+Open **Options > Chat Rules** or enter `/azc rules` to add, edit, or remove rules.
+**Notifications** play a sound and show a local chat message when a keyword
+matches. **Ignore** skips matching posts in addon listings and notifications.
+Rules match without regard to case. Plain keywords match anywhere in the
+message. Use `*` for any text in a full-message pattern such as `WTB port *` or
+`WTB summon *`.
+
 See [Repository Guidelines](AGENTS.md) for local development. The addon and
 local playtest server are available under the [MIT License](LICENSE).
 
