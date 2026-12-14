@@ -19,7 +19,8 @@
         - Click-only hyperlinks
         - Whisper button
         - Duplicate refresh
-        - 60-minute expiration
+        - Shared listing history with adjustable expiration
+        - Optional public listing exchange over addon messages
         - Lightweight reusable rows
         - Resizable window and minimap launcher
         - Adjustable fade while moving, with flight paths excluded
@@ -31,10 +32,14 @@
 -- CONFIG
 ------------------------------------------------------------
 
-local EXPIRE_SECONDS   = 60 * 60
-local CLEANUP_INTERVAL = 60
+local DEFAULT_LISTING_LIFETIME = 15
+local DEFAULT_LISTING_YELLOW = 5
+local DEFAULT_LISTING_RED = 10
+local MAX_LISTING_MINUTES = 120
+local CLEANUP_INTERVAL = 1
 
-local ADDON_NAME = ...
+local ADDON_NAME, addon = ...
+local listingSharing = addon and addon.ListingSharing
 local ADDON_TITLE = "Azeroth Classifieds"
 local WINDOW_WIDTH  = 860
 local WINDOW_HEIGHT = 700
@@ -76,6 +81,7 @@ local THEMES = {
         sell = "F1BE78", sellSoft = "493A2B", group = "C1CDF3", groupSoft = "363F56",
         border = "36434B", borderBright = "50626B",
         text = "F0F4F2", muted = "BCC9CA", dim = "A3B3B5", danger = "643739",
+        ageFresh = "92E4AB", ageOlder = "F8D477", ageStale = "FFAAA2",
     },
     light = {
         window = "F1EEE7", header = "FDFAF3", panel = "FDFCF8", panelAlt = "F6F4EC",
@@ -85,6 +91,7 @@ local THEMES = {
         sell = "784508", sellSoft = "F4E5CD", group = "3E5482", groupSoft = "E4EAF7",
         border = "D0D7CE", borderBright = "A7B8AE",
         text = "192A28", muted = "445751", dim = "50635E", danger = "F2D9D6",
+        ageFresh = "196531", ageOlder = "735305", ageStale = "A12929",
     },
 }
 
@@ -656,6 +663,7 @@ ShowListingDetails = function(listing)
         listing.player
         .. "   |   "
         .. listing.channel
+        .. (listing.shared and " (shared)" or "")
         .. "   |   "
         .. listing.timeText
     )
@@ -688,90 +696,86 @@ end
 
 
 ------------------------------------------------------------
--- CLEANUP ONE LIST
+-- LISTING HISTORY
 ------------------------------------------------------------
 
-local function CleanupList(list)
-    local now =
-        GetServerTime()
+local function IsListingMinutes(value)
+    return type(value) == "number" and value >= 1 and value <= MAX_LISTING_MINUTES
+        and math.floor(value) == value
+end
 
-    local changed =
-        false
+local function GetListingCutoff(now)
+    local minutes = settings and settings.listingLifetimeMinutes or DEFAULT_LISTING_LIFETIME
+    return now - minutes * 60
+end
 
+local function CleanupList(list, cutoff)
+    local changed = false
     for index = #list, 1, -1 do
-        if now >=
-            list[index].expiresAt then
-
-            table.remove(
-                list,
-                index
-            )
-
-            changed =
-                true
+        if list[index].postedAt <= cutoff then
+            table.remove(list, index)
+            changed = true
         end
     end
-
     return changed
 end
 
-
-------------------------------------------------------------
--- CLEANUP ALL
-------------------------------------------------------------
-
-local function CleanupListings()
-    local changedClassifieds =
-        CleanupList(
-            classifiedListings
-        )
-
-    local changedLFG =
-        CleanupList(
-            lfgListings
-        )
-
-    if selectedListing
-    and not ListingStillExists(
-        selectedListing
-    ) then
+local function CleanupListings(now)
+    local cutoff = GetListingCutoff(now or GetServerTime())
+    local changedClassifieds = CleanupList(classifiedListings, cutoff)
+    local changedLFG = CleanupList(lfgListings, cutoff)
+    if selectedListing and (changedClassifieds or changedLFG) and not ListingStillExists(selectedListing) then
         ClearListingDetails()
     end
-
-    return changedClassifieds
-        or changedLFG
+    return changedClassifieds or changedLFG
 end
 
-
-------------------------------------------------------------
--- ADD CLASSIFIED LISTING
-------------------------------------------------------------
-
-local function AddClassifiedListing(message, player, listingType, channel, kind, isOwn)
-    local expired = CleanupListings()
-
-    local listing
-    for index, existing in ipairs(classifiedListings) do
-        if existing.player == player and existing.listingType == listingType
-            and existing.message == message and existing.isOwn == isOwn then
-            listing = table.remove(classifiedListings, index)
-            break
+local function FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared)
+    for index, existing in ipairs(list) do
+        if existing.player == player and existing.listingType == listingType and existing.isOwn == isOwn
+            and (not authorGUID or not existing.authorGUID or authorGUID == existing.authorGUID)
+            and (existing.message == message or ((shared or existing.shared)
+                and StripChatMarkup(existing.message) == StripChatMarkup(message))) then
+            return index
         end
     end
+end
 
-    listing = listing or {
+local function AddListing(list, message, player, listingType, channel, kind, isOwn, authorGUID, postedAt, timeText)
+    local now = GetServerTime()
+    local expired = CleanupListings(now)
+    local shared = postedAt ~= nil
+    local index = FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared)
+    local existing = index and list[index]
+    -- Prefer a directly heard match and collapse copies from relays with slightly different clocks.
+    if shared and existing and (not existing.shared or postedAt <= existing.postedAt + 3) then
+        if expired and mainFrame:IsShown() then
+            RenderAll()
+        end
+        return
+    end
+    local freshBroadcast = not existing or now - existing.postedAt >= 10
+    local alreadyAlerted = existing and existing.shared and not freshBroadcast
+    local listing = index and table.remove(list, index) or {
         kind = kind,
         listingType = listingType,
-        category = kind == "TRADE" and GetTradeCategory(message) or nil,
         message = message,
         player = player,
         isOwn = isOwn,
     }
+    listing.message = message
+    listing.category = kind == "TRADE" and GetTradeCategory(message) or nil
+    listing.shared = shared or nil
+    listing.authorGUID = authorGUID or listing.authorGUID
     listing.channel = channel
-    listing.timeText = GetRealmTimeText()
-    listing.expiresAt = GetServerTime() + EXPIRE_SECONDS
+    listing.timeText = timeText or GetRealmTimeText()
+    listing.postedAt = postedAt or now
     listing.searchText = MakeSearchText(message, player, channel)
-    table.insert(classifiedListings, 1, listing)
+    local position = 1
+    while shared and list[position] and list[position].postedAt > listing.postedAt do
+        position = position + 1
+    end
+    table.insert(list, position, listing)
 
     if selectedListing == listing then
         ShowListingDetails(listing)
@@ -779,131 +783,7 @@ local function AddClassifiedListing(message, player, listingType, channel, kind,
     if mainFrame:IsShown() and (expired or ViewSection(currentView) == kind) then
         RenderAll()
     end
-end
-
-
-------------------------------------------------------------
--- ADD LFG LISTING
-------------------------------------------------------------
-
-local function AddLFGListing(
-    message,
-    player,
-    channel,
-    isOwn
-)
-    local expired = CleanupListings()
-
-    local now =
-        GetServerTime()
-
-    local timeText =
-        GetRealmTimeText()
-
-
-    --------------------------------------------------------
-    -- DUPLICATE
-    --------------------------------------------------------
-
-    for index = 1, #lfgListings do
-        local existing =
-            lfgListings[index]
-
-        if existing.player == player
-        and existing.message == message
-        and existing.isOwn == isOwn then
-
-            existing.channel =
-                channel
-
-            existing.timeText =
-                timeText
-
-            existing.expiresAt =
-                now + EXPIRE_SECONDS
-
-            existing.searchText =
-                MakeSearchText(
-                    message,
-                    player,
-                    channel
-                )
-
-            table.remove(
-                lfgListings,
-                index
-            )
-
-            table.insert(
-                lfgListings,
-                1,
-                existing
-            )
-
-            if selectedListing ==
-                existing then
-
-                ShowListingDetails(
-                    existing
-                )
-            end
-
-            if (expired or currentView == "LFG")
-            and mainFrame
-            and mainFrame:IsShown()
-            and RenderAll then
-
-                RenderAll()
-            end
-
-            return
-        end
-    end
-
-
-    --------------------------------------------------------
-    -- NEW
-    --------------------------------------------------------
-
-    table.insert(
-        lfgListings,
-        1,
-        {
-            kind =
-                "LFG",
-
-            message =
-                message,
-
-            player =
-                player,
-            isOwn = isOwn,
-
-            channel =
-                channel,
-
-            timeText =
-                timeText,
-
-            expiresAt =
-                now + EXPIRE_SECONDS,
-
-            searchText =
-                MakeSearchText(
-                    message,
-                    player,
-                    channel
-                ),
-        }
-    )
-
-    if (expired or currentView == "LFG")
-    and mainFrame
-    and mainFrame:IsShown()
-    and RenderAll then
-
-        RenderAll()
-    end
+    return listing, freshBroadcast, alreadyAlerted
 end
 
 
@@ -949,14 +829,17 @@ local function CreateListingRow(panel, index)
     row.message:SetJustifyH("LEFT")
     row.message:SetWordWrap(false)
 
-    row.meta = CreateLabel(row, "", nil, "muted")
-    row.meta:SetPoint("BOTTOMLEFT", 10, 5)
-    row.meta:SetPoint("BOTTOMRIGHT", -94, 5)
-    row.meta:SetJustifyH("LEFT")
-    row.meta:SetWordWrap(false)
+    row.age = CreateLabel(row, "", nil, "ageFresh")
+    row.age:SetPoint("BOTTOMRIGHT", -9, 5)
 
     row.time = CreateLabel(row, "", nil, "dim")
-    row.time:SetPoint("BOTTOMRIGHT", -9, 5)
+    row.time:SetPoint("BOTTOMRIGHT", row.age, "BOTTOMLEFT", -4, 0)
+
+    row.meta = CreateLabel(row, "", nil, "muted")
+    row.meta:SetPoint("BOTTOMLEFT", 10, 5)
+    row.meta:SetPoint("BOTTOMRIGHT", row.time, "BOTTOMLEFT", -8, 0)
+    row.meta:SetJustifyH("LEFT")
+    row.meta:SetWordWrap(false)
 
     row:SetScript("OnEnter", function(self)
         self._hover = true
@@ -1072,6 +955,24 @@ local function CreateListingsPanel(parent, section, title, emptyText, accentRole
     return panel
 end
 
+local function UpdateListingAge(row, now)
+    local minutes = math.max(0, math.floor((now - row.listing.postedAt) / 60))
+    if minutes ~= row.ageMinutes then
+        row.age:SetText(string.format("(%dm ago)", minutes))
+        row.ageMinutes = minutes
+    end
+    local role = "ageFresh"
+    if minutes >= settings.listingRedMinutes then
+        role = "ageStale"
+    elseif minutes >= settings.listingYellowMinutes then
+        role = "ageOlder"
+    end
+    if role ~= row.ageRole then
+        SetFontColor(row.age, role)
+        row.ageRole = role
+    end
+end
+
 RenderListingPanel = function(panel)
     local listings = panel.section == "LFG" and lfgListings or classifiedListings
     local query = GetSearchQuery()
@@ -1112,14 +1013,16 @@ RenderListingPanel = function(panel)
     scrollbar:SetShown(maxOffset > 0)
     panel.updatingScroll = false
 
+    local now = GetServerTime()
     for index = 1, panel.visibleRows do
         local row = panel.rows[index]
         local listing = filtered[panel.offset + index]
         row.listing = listing
         if listing then
             row.message:SetText(DisplayMessage(listing.message))
-            row.meta:SetText(listing.player .. "    /    " .. listing.channel)
+            row.meta:SetText(listing.player .. "    /    " .. listing.channel .. (listing.shared and " (shared)" or ""))
             row.time:SetText(listing.timeText)
+            UpdateListingAge(row, now)
             PaintListingRow(row)
             row:Show()
         else
@@ -2179,9 +2082,85 @@ local function ToggleChatRules()
     ShowOptionsPanel(chatRulesPanel)
 end
 
+local function CreateListingOptions(panel)
+    local title = CreateLabel(panel, "Listings", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 17, -349)
+    local units = CreateLabel(panel, "Minutes", nil, "muted")
+    units:SetPoint("TOPRIGHT", -17, -351)
+
+    local fields = {
+        { key = "listingLifetimeMinutes", label = "Remove after", role = "muted" },
+        { key = "listingYellowMinutes", label = "Yellow after", role = "ageOlder" },
+        { key = "listingRedMinutes", label = "Red after", role = "ageStale" },
+    }
+    for index, field in ipairs(fields) do
+        local x = 17 + (index - 1) * 78
+        local label = CreateLabel(panel, field.label, nil, field.role)
+        label:SetPoint("TOPLEFT", x, -376)
+        local input = CreateFrame("EditBox", nil, panel)
+        input:SetSize(65, 25)
+        input:SetPoint("TOPLEFT", x, -393)
+        input:EnableMouse(true)
+        input:SetAutoFocus(false)
+        input:SetFontObject(GameFontHighlightSmall)
+        input:SetTextInsets(8, 8, 0, 0)
+        input:SetNumeric(true)
+        input:SetMaxLetters(3)
+        SkinPanel(input, "field", "border")
+        SetFontColor(input, "text")
+        field.input = input
+    end
+
+    local status = CreateLabel(panel, "", nil, "ageStale")
+    status:SetPoint("TOPLEFT", 17, -425)
+    local apply = CreateFlatButton(panel, "Apply", 69, 25)
+    apply:SetPoint("TOPRIGHT", -17, -393)
+    local function ApplyListingOptions()
+        local lifetime = tonumber(fields[1].input:GetText())
+        local yellow = tonumber(fields[2].input:GetText())
+        local red = tonumber(fields[3].input:GetText())
+        if not (IsListingMinutes(lifetime) and IsListingMinutes(yellow) and IsListingMinutes(red)) then
+            status:SetText("Enter whole minutes from 1 to " .. MAX_LISTING_MINUTES .. ".")
+            return
+        end
+        if red <= yellow then
+            status:SetText("Red must start after yellow.")
+            return
+        end
+        for _, field in ipairs(fields) do
+            field.input:ClearFocus()
+        end
+        settings.listingLifetimeMinutes = lifetime
+        settings.listingYellowMinutes = yellow
+        settings.listingRedMinutes = red
+        status:SetText("")
+        RenderAll()
+    end
+    apply:SetScript("OnClick", ApplyListingOptions)
+    for _, field in ipairs(fields) do
+        field.input:SetScript("OnEnterPressed", ApplyListingOptions)
+        field.input:SetScript("OnEscapePressed", field.input.ClearFocus)
+    end
+    CreateOptionCheck(panel, "Share public listings", -442, settings.shareListings, function(enabled)
+        settings.shareListings = enabled
+        if listingSharing then
+            listingSharing.SetEnabled(enabled)
+        end
+        if not enabled then
+            RemoveMatchingListings(function(listing) return listing.shared end)
+        end
+    end)
+    panel:SetScript("OnShow", function()
+        for _, field in ipairs(fields) do
+            field.input:SetText(tostring(settings[field.key]))
+        end
+        status:SetText("")
+    end)
+end
+
 local function CreateOptions()
     local panel = CreateFrame("Frame", "AzerothClassifiedsOptions", UIParent)
-    panel:SetSize(338, 374)
+    panel:SetSize(338, 518)
     panel:SetFrameStrata("FULLSCREEN_DIALOG")
     panel:SetClampedToScreen(true)
     panel:EnableMouse(true)
@@ -2253,7 +2232,9 @@ local function CreateOptions()
         end
     end)
 
-    HorizontalRule(panel, -334, 0)
+    HorizontalRule(panel, -333, 17)
+    CreateListingOptions(panel)
+    HorizontalRule(panel, -478, 0)
     local reset = CreateFlatButton(panel, "Reset Window", 112, 25)
     reset:SetPoint("BOTTOMLEFT", 17, 8)
     reset:SetScript("OnClick", function()
@@ -2306,6 +2287,15 @@ local function LoadSettings()
     settings.showMinimap = settings.showMinimap ~= false
     settings.fadeWhileMoving = settings.fadeWhileMoving ~= false
     settings.hideOwnMessages = settings.hideOwnMessages ~= false
+    settings.shareListings = settings.shareListings ~= false
+    if not IsListingMinutes(settings.listingLifetimeMinutes) then
+        settings.listingLifetimeMinutes = DEFAULT_LISTING_LIFETIME
+    end
+    if not (IsListingMinutes(settings.listingYellowMinutes) and IsListingMinutes(settings.listingRedMinutes))
+        or settings.listingRedMinutes <= settings.listingYellowMinutes then
+        settings.listingYellowMinutes = DEFAULT_LISTING_YELLOW
+        settings.listingRedMinutes = DEFAULT_LISTING_RED
+    end
     local opacity = IsFiniteNumber(settings.fadeOpacity) and settings.fadeOpacity or DEFAULT_FADE_OPACITY
     settings.fadeOpacity = math.min(1, math.max(MIN_FADE_OPACITY, opacity))
     local savedRules = type(settings.chatRules) == "table" and settings.chatRules or {}
@@ -2334,6 +2324,7 @@ end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
+eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("CHAT_MSG_CHANNEL")
 eventFrame:RegisterEvent("CHAT_MSG_SAY")
 eventFrame:RegisterEvent("CHAT_MSG_YELL")
@@ -2380,6 +2371,10 @@ local function IsOwnChatAuthor(author, authorGUID)
         end
     end
 
+    local fullName = GetUnitName and GetUnitName("player", true)
+    if not issecretvalue(fullName) and type(fullName) == "string" and fullName:lower() == author:lower() then
+        return true
+    end
     local nameAPI = UnitFullName or UnitName
     if not nameAPI then
         return false
@@ -2396,6 +2391,121 @@ local function IsOwnChatAuthor(author, authorGUID)
         and author == name .. "-" .. realm:lower()
 end
 
+local function GetListingScope()
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if issecretvalue(faction) or (faction ~= "Alliance" and faction ~= "Horde") then
+        return
+    end
+
+    local rules = Enum and Enum.GameRule
+    if not (rules and C_GameRules and C_GameRules.IsGameRuleActive) then
+        return
+    end
+    local flags = {}
+    for _, name in ipairs({ "PvPRuleset", "RPRuleset", "HardcoreRuleset" }) do
+        local rule = rules[name]
+        if rule == nil then
+            return
+        end
+        local ok, active = pcall(C_GameRules.IsGameRuleActive, rule)
+        if not ok or issecretvalue(active) or type(active) ~= "boolean" then
+            return
+        end
+        flags[#flags + 1] = active and "1" or "0"
+    end
+
+    local region = GetCurrentRegion and GetCurrentRegion()
+    if issecretvalue(region) or not IsFiniteNumber(region) or region <= 0 then
+        region = nil
+    end
+
+    local scope
+    local regionalNames = RegionalUniqueNamesEnabled and RegionalUniqueNamesEnabled()
+    if not issecretvalue(regionalNames) and regionalNames == true then
+        -- Forever uses one regional world per ruleset. A layer name is not a persistent realm.
+        if region then
+            scope = "region:" .. region
+        end
+    else
+        local realm = GetRealmName and GetRealmName()
+        if not issecretvalue(realm) and type(realm) == "string" and realm ~= "" then
+            scope = "realm:" .. (region or 0) .. ":" .. realm:lower()
+        end
+    end
+    if scope then
+        return scope .. ":" .. table.concat(flags) .. ":" .. faction
+    end
+end
+
+local function ReadSavedListings(list, cutoff, now, isLFG)
+    local valid = {}
+    if type(list) == "table" then
+        for _, listing in ipairs(list) do
+            if type(listing) == "table" and IsFiniteNumber(listing.postedAt)
+                and listing.postedAt > cutoff and listing.postedAt <= now + 60
+                and type(listing.message) == "string" and type(listing.player) == "string"
+                and type(listing.channel) == "string" and type(listing.timeText) == "string" then
+                local kind, direction = listing.kind, listing.listingType
+                if (isLFG and kind == "LFG" and direction == nil)
+                    or (not isLFG and ((kind == "TRADE" and (direction == "WTS" or direction == "WTB"))
+                        or (kind == "SERVICES" and (direction == "LF" or direction == "LFW")))) then
+                    valid[#valid + 1] = listing
+                end
+            end
+        end
+    end
+    return valid
+end
+
+local function RestoreListings(list, saved)
+    local hasLiveListings = #list > 0
+    for _, listing in ipairs(saved) do
+        if type(listing.authorGUID) ~= "string" or listing.authorGUID == "" then
+            listing.authorGUID = nil
+        end
+        listing.isOwn = IsOwnChatAuthor(listing.player, listing.authorGUID)
+        local ignored = #chatRules.ignore > 0
+            and MatchesAnyChatRule(NormalizeChatText(listing.message):lower(), chatRules.ignore)
+        if not (ignored or (settings.hideOwnMessages and listing.isOwn)
+            or (listing.shared and not settings.shareListings))
+            and (not hasLiveListings or not FindMatchingListing(list, listing.message, listing.player,
+                listing.listingType, listing.isOwn, listing.authorGUID, listing.shared)) then
+            listing.category = listing.kind == "TRADE" and GetTradeCategory(listing.message) or nil
+            listing.searchText = MakeSearchText(listing.message, listing.player, listing.channel)
+            list[#list + 1] = listing
+        end
+    end
+end
+
+local function LoadListingHistory(scope)
+    if type(settings.listingHistory) ~= "table" then
+        settings.listingHistory = {}
+    end
+    local now = GetServerTime()
+    local cutoff = GetListingCutoff(now)
+    for key, history in pairs(settings.listingHistory) do
+        if type(history) == "table" then
+            history.classified = ReadSavedListings(history.classified, cutoff, now, false)
+            history.lfg = ReadSavedListings(history.lfg, cutoff, now, true)
+            if #history.classified == 0 and #history.lfg == 0 then
+                settings.listingHistory[key] = nil
+            end
+        else
+            settings.listingHistory[key] = nil
+        end
+    end
+
+    local saved = settings.listingHistory[scope]
+    if saved then
+        RestoreListings(classifiedListings, saved.classified)
+        RestoreListings(lfgListings, saved.lfg)
+    end
+    settings.listingHistory[scope] = { classified = classifiedListings, lfg = lfgListings }
+    if mainFrame:IsShown() then
+        RenderAll()
+    end
+end
+
 local function AlertChatMatch(message, player)
     print("|cfff3cc87" .. ADDON_TITLE .. "|r " .. player .. ": " .. message)
     local sound = SOUNDKIT and (SOUNDKIT.TELL_MESSAGE or SOUNDKIT.RAID_WARNING)
@@ -2404,11 +2514,58 @@ local function AlertChatMatch(message, player)
     end
 end
 
+local function CheckChatRules(message)
+    if #chatRules.ignore == 0 and #chatRules.notify == 0 then
+        return true, false
+    end
+    local text = NormalizeChatText(message):lower()
+    if not MatchesAnyChatRule(text, chatRules.ignore) then
+        return true, MatchesAnyChatRule(text, chatRules.notify)
+    end
+    return false, false
+end
+
+local function RecordListing(message, player, channel, isOwn, authorGUID, postedAt, timeText)
+    local listingType = GetClassifiedType(message)
+    if listingType == "LF" or listingType == "LFW" then
+        return AddListing(classifiedListings, message, player, listingType, channel, "SERVICES",
+            isOwn, authorGUID, postedAt, timeText)
+    elseif listingType and tradeSources[channel] then
+        return AddListing(classifiedListings, message, player, listingType, channel, "TRADE",
+            isOwn, authorGUID, postedAt, timeText)
+    elseif channel == "LookingForGroup" or IsLFGPrefix(message) then
+        return AddListing(lfgListings, message, player, nil, channel, "LFG",
+            isOwn, authorGUID, postedAt, timeText)
+    end
+end
+
+local function ReceiveSharedListing(message, player, channel, postedAt, timeText)
+    local isOwn = IsOwnChatAuthor(player)
+    if (settings.hideOwnMessages and isOwn) or postedAt <= GetListingCutoff(GetServerTime()) then
+        return
+    end
+    local allowed, notify = CheckChatRules(message)
+    if allowed and RecordListing(message, player, channel, isOwn, nil, postedAt, timeText) and notify then
+        AlertChatMatch(message, player)
+    end
+end
+
 eventFrame:SetScript("OnEvent", function(self, event, ...)
     if event == "ADDON_LOADED" then
         if ... == ADDON_NAME then
             LoadSettings()
             self:UnregisterEvent("ADDON_LOADED")
+        end
+        return
+    end
+    if event == "PLAYER_ENTERING_WORLD" then
+        local scope = settings and GetListingScope()
+        if scope then
+            LoadListingHistory(scope)
+            if listingSharing then
+                listingSharing.Start(scope, ReceiveSharedListing, IsOwnChatAuthor, settings.shareListings)
+            end
+            self:UnregisterEvent("PLAYER_ENTERING_WORLD")
         end
         return
     end
@@ -2421,33 +2578,33 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
         return
     end
 
-    local isOwn = IsOwnChatAuthor(player, select(12, ...))
+    local authorGUID = select(12, ...)
+    if issecretvalue(authorGUID) or type(authorGUID) ~= "string" or authorGUID == "" then
+        authorGUID = nil
+    end
+    local isOwn = IsOwnChatAuthor(player, authorGUID)
     if isOwn and settings.hideOwnMessages then
         return
     end
 
-    if #chatRules.ignore > 0 or #chatRules.notify > 0 then
-        local text = NormalizeChatText(message):lower()
-        if MatchesAnyChatRule(text, chatRules.ignore) then
-            return
-        end
-        if MatchesAnyChatRule(text, chatRules.notify) then
-            AlertChatMatch(message, player)
-        end
-    end
-
-    local channel = GetChatSource(event, ...)
-    if not channel then
+    local allowed, notify = CheckChatRules(message)
+    if not allowed then
         return
     end
 
-    local listingType = GetClassifiedType(message)
-    if listingType == "LF" or listingType == "LFW" then
-        AddClassifiedListing(message, player, listingType, channel, "SERVICES", isOwn)
-    elseif listingType and tradeSources[channel] then
-        AddClassifiedListing(message, player, listingType, channel, "TRADE", isOwn)
-    elseif channel == "LookingForGroup" or IsLFGPrefix(message) then
-        AddLFGListing(message, player, channel, isOwn)
+    local channel = GetChatSource(event, ...)
+    local listing, freshBroadcast, alreadyAlerted
+    if channel then
+        listing, freshBroadcast, alreadyAlerted = RecordListing(message, player, channel, isOwn, authorGUID)
+    end
+    if notify and not alreadyAlerted then
+        AlertChatMatch(message, player)
+    end
+    if listingSharing and event == "CHAT_MSG_CHANNEL" then
+        listingSharing.Observe(player, channel)
+        if listing and freshBroadcast then
+            listingSharing.Publish(listing)
+        end
     end
 end)
 
@@ -2457,25 +2614,31 @@ end)
 ------------------------------------------------------------
 
 local function CleanupLoop()
-    local changed =
-        CleanupListings()
-
-    if changed
-    and mainFrame:IsShown() then
-        RenderAll()
+    local now = GetServerTime()
+    if listingSharing then
+        listingSharing.Tick(now)
     end
-
-    C_Timer.After(
-        CLEANUP_INTERVAL,
-        CleanupLoop
-    )
+    local changed = CleanupListings(now)
+    if mainFrame:IsShown() then
+        if changed then
+            RenderAll()
+        else
+            for _, panel in ipairs(listingPanels) do
+                if panel:IsShown() then
+                    for index = 1, panel.visibleRows do
+                        local row = panel.rows[index]
+                        if row.listing then
+                            UpdateListingAge(row, now)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    C_Timer.After(CLEANUP_INTERVAL, CleanupLoop)
 end
 
-
-C_Timer.After(
-    CLEANUP_INTERVAL,
-    CleanupLoop
-)
+C_Timer.After(CLEANUP_INTERVAL, CleanupLoop)
 
 
 ------------------------------------------------------------
@@ -2490,13 +2653,24 @@ SLASH_AZEROTHCLASSIFIEDS4 = "/chatwatch"
 
 SlashCmdList.AZEROTHCLASSIFIEDS =
     function(message)
-        local command =
-            string.lower(
-                Trim(
-                    message or ""
-                )
-            )
-
+        local input = Trim(message or "")
+        local command = input:lower()
+        if command == "connect" or command:match("^connect%s") then
+            local name = input:match("^%S+%s+(.+)$")
+            if not name then
+                print(ADDON_TITLE .. ": /azc connect First Surname")
+            elseif not settings or not settings.shareListings then
+                print(ADDON_TITLE .. ": Enable Share public listings in Options.")
+            elseif listingSharing and listingSharing.Connect(name, function(peer, connected)
+                local status = connected and "Connected to " or "No reply from "
+                print(ADDON_TITLE .. ": " .. status .. peer .. ".")
+            end) then
+                print(ADDON_TITLE .. ": Connecting to " .. name .. ".")
+            else
+                print(ADDON_TITLE .. ": Could not start that connection.")
+            end
+            return
+        end
 
         if command == "clear" then
             ClearListings()
