@@ -755,12 +755,16 @@ local function AddListing(list, message, player, listingType, channel, kind, isO
     local shared = postedAt ~= nil
     local index = FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared, signature)
     local existing = index and list[index]
-    -- Prefer a directly heard match and collapse copies from relays with slightly different clocks.
-    if shared and existing and (not existing.shared or postedAt <= existing.postedAt + 3) then
+    -- Give clocks a small tolerance for the same post, while allowing later reposts to refresh it.
+    if shared and existing and postedAt <= existing.postedAt + 3 then
         if expired and mainFrame:IsShown() then
             RenderAll()
         end
         return
+    end
+    if existing and signature and not existing.messageSignature then
+        -- The signature matched a full copy already in the list.
+        message, signature = existing.message, nil
     end
     local freshBroadcast = not existing or now - existing.postedAt >= 10
     local alreadyAlerted = existing and existing.shared and not freshBroadcast
