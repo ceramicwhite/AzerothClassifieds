@@ -4,13 +4,15 @@ addon.ListingSharing = Sharing
 
 local PREFIX = "AZC_LIST1"
 local MAX_PACKET = 240
-local MAX_QUEUE = 32
+local MAX_LISTING_QUEUE = 32
+local MAX_CONTROL_QUEUE = 8
 local MAX_PEERS = 8
 local PROBE_INTERVAL = 30
 local PROBE_COOLDOWN = 15 * 60
 local LISTING_MAX_AGE = 60
 local scope, receiveListing, isOwn, enabled, prefixReady
-local peers, pending, queue, whisperErrors = {}, {}, {}, {}
+local peers, pending, whisperErrors = {}, {}, {}
+local listingQueue, controlQueue = {}, {}
 local probed = {}
 local nextProbe, nextSend = 0, 0
 local frame = CreateFrame("Frame")
@@ -52,6 +54,19 @@ local function EncodeMessage(text, plain)
     return table.concat(parts)
 end
 
+local function HashText(text)
+    local hash = 5381
+    for index = 1, #text do
+        hash = (hash * 33 + text:byte(index)) % 4294967296
+    end
+    return string.format("%08x", hash)
+end
+
+function Sharing.MessageSignature(message)
+    local plain = EncodeMessage(message, true)
+    return plain and HashText(plain)
+end
+
 local function DecodeMessage(text)
     if text:find("[%z\1-\31\127]") then
         return
@@ -64,7 +79,9 @@ local function DecodeMessage(text)
 end
 
 local function Enqueue(text, route, target, deadline, logged)
-    if #queue < MAX_QUEUE then
+    local queue = logged and listingQueue or controlQueue
+    local limit = logged and MAX_LISTING_QUEUE or MAX_CONTROL_QUEUE
+    if #queue < limit then
         queue[#queue + 1] = { text = text, route = route, target = target, deadline = deadline, logged = logged }
         return true
     end
@@ -118,13 +135,17 @@ function Sharing.Publish(listing)
     if not code or not IsName(listing.player) then
         return
     end
-    local header = table.concat({ "L", scope, listing.postedAt, listing.timeText, code, listing.player, "" }, "|")
+    local fields = { "L", scope, listing.postedAt, listing.timeText, code, listing.player, "" }
+    local header = table.concat(fields, "|")
     local message = EncodeMessage(listing.message)
     if message and #header + #message > MAX_PACKET then
         message = EncodeMessage(listing.message, true)
         local last = MAX_PACKET - #header
         if #message > last then
-            last = last - 3
+            -- Match the clipped copy against the full post without equating unrelated offers.
+            fields[5] = code .. HashText(message)
+            header = table.concat(fields, "|")
+            last = MAX_PACKET - #header - 3
             if last <= 0 then return end
             local nextByte = message:byte(last + 1)
             while last > 0 and nextByte and nextByte >= 128 and nextByte <= 191 do
@@ -200,10 +221,14 @@ local function OnMessage(_, event, prefix, text, route, sender)
     end
 
     local receivedScope, posted, timeText, code, player, message =
-        text:match("^L|([^|]+)|(%d+)|([^|]+)|([GTWL])|([^|]+)|(.+)$")
+        text:match("^L|([^|]+)|(%d+)|([^|]+)|([GTWL]%x*)|([^|]+)|(.+)$")
     posted = tonumber(posted)
     if receivedScope ~= scope or not posted or posted > now + 5 or now - posted > LISTING_MAX_AGE
         or not timeText:match("^%d%d?:%d%d [AP]M$") or not IsName(player) then
+        return
+    end
+    local signature = #code == 9 and code:sub(2):lower() or nil
+    if #code ~= 1 and not signature then
         return
     end
     message = DecodeMessage(message)
@@ -211,7 +236,7 @@ local function OnMessage(_, event, prefix, text, route, sender)
         if peers[key] then
             RememberPeer(key, sender, now)
         end
-        receiveListing(message, player, sourceNames[code], math.min(posted, now), timeText)
+        receiveListing(message, player, sourceNames[code:sub(1, 1)], math.min(posted, now), timeText, signature)
     end
 end
 frame:SetScript("OnEvent", OnMessage)
@@ -240,9 +265,12 @@ function Sharing.Tick(now)
         end
     end
 
-    while queue[1] and now > queue[1].deadline do
-        table.remove(queue, 1)
+    for _, queue in ipairs({ controlQueue, listingQueue }) do
+        while queue[1] and now > queue[1].deadline do
+            table.remove(queue, 1)
+        end
     end
+    local queue = #controlQueue > 0 and controlQueue or listingQueue
     if now < nextSend or #queue == 0 or (InCombatLockdown and InCombatLockdown())
         or (IsInInstance and IsInInstance())
         or (C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown()) then
@@ -281,7 +309,8 @@ function Sharing.SetEnabled(value)
     enabled = false
     frame:UnregisterEvent("CHAT_MSG_ADDON")
     frame:UnregisterEvent("CHAT_MSG_ADDON_LOGGED")
-    peers, pending, queue, whisperErrors, probed = {}, {}, {}, {}, {}
+    peers, pending, whisperErrors, probed = {}, {}, {}, {}
+    listingQueue, controlQueue = {}, {}
     nextProbe, nextSend = 0, 0
     if not (value and scope and C_ChatInfo and C_ChatInfo.SendAddonMessage
         and C_ChatInfo.SendAddonMessageLogged and C_ChatInfo.RegisterAddonMessagePrefix) then

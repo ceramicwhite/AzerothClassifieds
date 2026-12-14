@@ -730,22 +730,30 @@ local function CleanupListings(now)
     return changedClassifieds or changedLFG
 end
 
-local function FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared)
+local function MatchesListingMessage(existing, message, shared, signature)
+    if listingSharing and (signature or existing.messageSignature) then
+        local saved = existing.messageSignature or listingSharing.MessageSignature(existing.message)
+        return saved and saved == (signature or listingSharing.MessageSignature(message))
+    end
+    return existing.message == message or ((shared or existing.shared)
+        and StripChatMarkup(existing.message) == StripChatMarkup(message))
+end
+
+local function FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared, signature)
     for index, existing in ipairs(list) do
         if existing.player == player and existing.listingType == listingType and existing.isOwn == isOwn
             and (not authorGUID or not existing.authorGUID or authorGUID == existing.authorGUID)
-            and (existing.message == message or ((shared or existing.shared)
-                and StripChatMarkup(existing.message) == StripChatMarkup(message))) then
+            and MatchesListingMessage(existing, message, shared, signature) then
             return index
         end
     end
 end
 
-local function AddListing(list, message, player, listingType, channel, kind, isOwn, authorGUID, postedAt, timeText)
+local function AddListing(list, message, player, listingType, channel, kind, isOwn, authorGUID, postedAt, timeText, signature)
     local now = GetServerTime()
     local expired = CleanupListings(now)
     local shared = postedAt ~= nil
-    local index = FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared)
+    local index = FindMatchingListing(list, message, player, listingType, isOwn, authorGUID, shared, signature)
     local existing = index and list[index]
     -- Prefer a directly heard match and collapse copies from relays with slightly different clocks.
     if shared and existing and (not existing.shared or postedAt <= existing.postedAt + 3) then
@@ -764,6 +772,7 @@ local function AddListing(list, message, player, listingType, channel, kind, isO
         isOwn = isOwn,
     }
     listing.message = message
+    listing.messageSignature = signature
     listing.category = kind == "TRADE" and GetTradeCategory(message) or nil
     listing.shared = shared or nil
     listing.authorGUID = authorGUID or listing.authorGUID
@@ -2469,7 +2478,7 @@ local function RestoreListings(list, saved)
         if not (ignored or (settings.hideOwnMessages and listing.isOwn)
             or (listing.shared and not settings.shareListings))
             and (not hasLiveListings or not FindMatchingListing(list, listing.message, listing.player,
-                listing.listingType, listing.isOwn, listing.authorGUID, listing.shared)) then
+                listing.listingType, listing.isOwn, listing.authorGUID, listing.shared, listing.messageSignature)) then
             listing.category = listing.kind == "TRADE" and GetTradeCategory(listing.message) or nil
             listing.searchText = MakeSearchText(listing.message, listing.player, listing.channel)
             list[#list + 1] = listing
@@ -2525,27 +2534,27 @@ local function CheckChatRules(message)
     return false, false
 end
 
-local function RecordListing(message, player, channel, isOwn, authorGUID, postedAt, timeText)
+local function RecordListing(message, player, channel, isOwn, authorGUID, postedAt, timeText, signature)
     local listingType = GetClassifiedType(message)
     if listingType == "LF" or listingType == "LFW" then
         return AddListing(classifiedListings, message, player, listingType, channel, "SERVICES",
-            isOwn, authorGUID, postedAt, timeText)
+            isOwn, authorGUID, postedAt, timeText, signature)
     elseif listingType and tradeSources[channel] then
         return AddListing(classifiedListings, message, player, listingType, channel, "TRADE",
-            isOwn, authorGUID, postedAt, timeText)
+            isOwn, authorGUID, postedAt, timeText, signature)
     elseif channel == "LookingForGroup" or IsLFGPrefix(message) then
         return AddListing(lfgListings, message, player, nil, channel, "LFG",
-            isOwn, authorGUID, postedAt, timeText)
+            isOwn, authorGUID, postedAt, timeText, signature)
     end
 end
 
-local function ReceiveSharedListing(message, player, channel, postedAt, timeText)
+local function ReceiveSharedListing(message, player, channel, postedAt, timeText, signature)
     local isOwn = IsOwnChatAuthor(player)
     if (settings.hideOwnMessages and isOwn) or postedAt <= GetListingCutoff(GetServerTime()) then
         return
     end
     local allowed, notify = CheckChatRules(message)
-    if allowed and RecordListing(message, player, channel, isOwn, nil, postedAt, timeText) and notify then
+    if allowed and RecordListing(message, player, channel, isOwn, nil, postedAt, timeText, signature) and notify then
         AlertChatMatch(message, player)
     end
 end
